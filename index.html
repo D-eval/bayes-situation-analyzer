@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>贝叶斯事态推断系统</title>
+<style>
+    body {
+        font-family: Arial, sans-serif;
+        padding: 20px;
+        max-width: 800px;
+        margin: auto;
+        line-height: 1.6;
+    }
+    h2 { margin-top: 40px; }
+    input { width: 120px; }
+    .row { margin: 8px 0; }
+    .prob-bar {
+        height: 20px;
+        background: #4caf50;
+        margin: 3px 0;
+        transition: width 0.3s;
+        color: white;
+        text-align: center;
+        font-size: 12px;
+    }
+    .container {
+        background: #f3f3f3;
+        padding: 10px;
+        border-radius: 5px;
+        margin-bottom: 20px;
+    }
+</style>
+</head>
+<body>
+
+<h1>贝叶斯事态推断系统</h1>
+<p>输入事态、事件及条件概率，计算后验概率。</p>
+
+<!-- 事态输入区域 -->
+<div class="container">
+<h2>1. 事态列表</h2>
+<div id="hypotheses"></div>
+<button onclick="addHypothesis()">新增事态</button>
+</div>
+
+<!-- 事件输入区域 -->
+<div class="container">
+<h2>2. 事件及条件概率</h2>
+<div id="events"></div>
+<button onclick="addEvent()">新增事件</button>
+</div>
+
+<button onclick="compute()">计算后验概率</button>
+
+<!-- 输出区域 -->
+<div class="container">
+<h2>3. 结果</h2>
+<div id="result"></div>
+</div>
+
+<script>
+// ==== 数据结构 ====
+let hypotheses = [];
+let events = [];
+
+// ======= 默认数据 =======
+const defaultHypotheses = [
+    { name: "对方是正规外卖员", prior: 0.5 },
+    { name: "对方是骗局骗子", prior: 0.5 }
+];
+
+const defaultEvents = [
+    {
+        name: "对方要求先付款再送货",
+        likelihoods: [0.5, 0.5]
+    },
+    {
+        name: "对方提供模糊定位截图,但是不见人影",
+        likelihoods: [0.4, 0.7]
+    },
+    {
+        name: "对方催促立即付款",
+        likelihoods: [0.4, 0.6]
+    }
+];
+
+// ======= 初始化函数 =======
+function initBayesPage() {
+    // 1. 载入默认事态
+    defaultHypotheses.forEach(h => {
+        addHypothesis();
+        let last = hypotheses[hypotheses.length - 1];
+        last.name = h.name;
+        last.prior = h.prior;
+
+        // 填入页面 input
+        const row = document.getElementById("hypotheses").lastElementChild;
+        row.querySelectorAll("input")[0].value = h.name;
+        row.querySelectorAll("input")[1].value = h.prior;
+    });
+
+    // 2. 载入默认事件
+    defaultEvents.forEach((ev, evIndex) => {
+        addEvent();
+
+        // 设置事件名称
+        events[evIndex].name = ev.name;
+        const eventContainer = document.getElementById("events").children[evIndex];
+        const nameInput = eventContainer.querySelector(".row input");
+        nameInput.value = ev.name;
+
+        // 为每个事态填入条件概率
+        hypotheses.forEach((h, hypIndex) => {
+            events[evIndex].likelihoods[hypIndex] = ev.likelihoods[hypIndex];
+
+            // 找到对应 input 并填入
+            const likelihoodInputs = eventContainer.querySelectorAll("#event" + evIndex + " input");
+            likelihoodInputs[hypIndex].value = ev.likelihoods[hypIndex];
+        });
+    });
+    compute();
+}
+
+// ======= 页面加载后初始化 =======
+window.onload = initBayesPage;
+
+
+// ==== 添加事态 ====
+function addHypothesis() {
+    const id = hypotheses.length;
+    hypotheses.push({ name: "", prior: 0 });
+
+    const div = document.createElement("div");
+    div.className = "row";
+    div.innerHTML = `
+        事态 ${id+1}: 
+        <input placeholder="描述" oninput="hypotheses[${id}].name=this.value">
+        先验概率 P(A${id+1}):
+        <input type="number" step="0.01" oninput="hypotheses[${id}].prior=parseFloat(this.value)">
+    `;
+    document.getElementById("hypotheses").appendChild(div);
+}
+
+// ==== 添加事件 ====
+function addEvent() {
+    const id = events.length;
+    events.push({ name: "", likelihoods: {} });
+
+    const div = document.createElement("div");
+    div.className = "container";
+    div.innerHTML = `
+        <div class="row">
+            事件 ${id+1} 描述: 
+            <input placeholder="事件描述" oninput="events[${id}].name=this.value">
+        </div>
+        <div id="event${id}"></div>
+    `;
+    document.getElementById("events").appendChild(div);
+
+    // 添加每个事态的条件概率
+    hypotheses.forEach((h, idx) => {
+        addEventLikelihood(id, idx);
+    });
+}
+
+// 新增事件时，给已有事态添加条件概率输入框
+function addEventLikelihood(eventId, hypId) {
+    const container = document.getElementById(`event${eventId}`);
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = `
+        P(事件 ${eventId+1} | 事态 ${hypId+1}):
+        <input type="number" step="0.01" oninput="events[${eventId}].likelihoods[${hypId}]=parseFloat(this.value)">
+    `;
+    container.appendChild(row);
+}
+
+// ==== 贝叶斯计算 ====
+function compute() {
+    // 默认先验均等
+    let equalPrior = 1 / hypotheses.length;
+    hypotheses.forEach(h => {
+        if (!h.prior) h.prior = equalPrior;
+    });
+
+    // 计算分子：prior * Π likelihood
+    let numerators = hypotheses.map((h, i) => {
+        let value = h.prior;
+        events.forEach(ev => {
+            value *= ev.likelihoods[i] ?? 1;
+        });
+        return value;
+    });
+
+    const total = numerators.reduce((a, b) => a + b, 0);
+    let posteriors = numerators.map(n => n / total);
+
+    // 输出结果
+    const resultDiv = document.getElementById("result");
+    resultDiv.innerHTML = "";
+
+    hypotheses.forEach((h, i) => {
+        const bar = document.createElement("div");
+        bar.className = "prob-bar";
+        bar.style.width = `${posteriors[i] * 100}%`;
+        bar.innerText = `${h.name}: ${(posteriors[i] * 100).toFixed(2)}%`;
+        resultDiv.appendChild(bar);
+    });
+}
+</script>
+
+</body>
+</html>
